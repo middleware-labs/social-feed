@@ -1,0 +1,39 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: data-generator
+  namespace: social-feed
+  labels:
+    app.kubernetes.io/name: data-generator
+    app.kubernetes.io/part-of: social-feed
+    app.kubernetes.io/language: python
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: data-generator
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: data-generator
+        app.kubernetes.io/part-of: social-feed
+        app.kubernetes.io/language: python
+    spec:
+      imagePullSecrets:
+        - name: ghcr-secret
+      containers:
+        - name: data-generator
+          image: ghcr.io/middleware-labs/social-feed-data-generator:latest
+          envFrom:
+            - configMapRef:
+                name: service-config
+          env:
+            - name: GENERATOR_INTERVAL_SEC
+              value: "5"
+          resources:
+            requests:
+              memory: 64Mi
+              cpu: 25m
+            limits:
+              memory: 128Mi
+              cpu: 250m

@@ -1,0 +1,669 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: social-feed
+  labels:
+    app.kubernetes.io/part-of: social-feed
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ghcr-secret
+  namespace: social-feed
+  labels:
+    app.kubernetes.io/part-of: social-feed
+type: kubernetes.io/dockerconfigjson
+data:
+  # Replace this with your base64-encoded docker config JSON.
+  # Generate it with:
+  #   kubectl create secret docker-registry ghcr-secret \
+  #     --namespace social-feed \
+  #     --docker-server=ghcr.io \
+  #     --docker-username=<github-username> \
+  #     --docker-password=<github-pat-token> \
+  #     --dry-run=client -o yaml
+  # Then copy the .data[".dockerconfigjson"] value below.
+  .dockerconfigjson: REPLACE_ME
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: service-config
+  namespace: social-feed
+  labels:
+    app.kubernetes.io/part-of: social-feed
+data:
+  USER_SERVICE_URL: "http://user-service:8081"
+  POST_SERVICE_URL: "http://post-service:8082"
+  COMMENT_SERVICE_URL: "http://comment-service:8083"
+  LIKE_SERVICE_URL: "http://like-service:8084"
+  FEED_SERVICE_URL: "http://feed-service:8085"
+  NOTIFICATION_SERVICE_URL: "http://notification-service:8086"
+  DATABASE_URL: "postgres://socialfeed:socialfeed@postgres:5432/socialfeed?sslmode=disable"
+  REDIS_URL: "redis://redis:6379"
+  KAFKA_BROKERS: "kafka:9092"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kafka
+  namespace: social-feed
+  labels:
+    app.kubernetes.io/name: kafka
+    app.kubernetes.io/part-of: social-feed
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kafka
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kafka
+    spec:
+      containers:
+        - name: kafka
+          image: bitnami/kafka:3.8
+          ports:
+            - containerPort: 9092
+          env:
+            - name: KAFKA_CFG_NODE_ID
+              value: "1"
+            - name: KAFKA_CFG_PROCESS_ROLES
+              value: "broker,controller"
+            - name: KAFKA_CFG_CONTROLLER_QUORUM_VOTERS
+              value: "1@kafka:9093"
+            - name: KAFKA_CFG_LISTENERS
+              value: "PLAINTEXT://:9092,CONTROLLER://:9093"
+            - name: KAFKA_CFG_ADVERTISED_LISTENERS
+              value: "PLAINTEXT://kafka:9092"
+            - name: KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP
+              value: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT"
+            - name: KAFKA_CFG_CONTROLLER_LISTENER_NAMES
+              value: "CONTROLLER"
+            - name: KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE
+              value: "true"
+          resources:
+            requests:
+              memory: 256Mi
+              cpu: 100m
+            limits:
+              memory: 1Gi
+              cpu: 1000m
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka
+  namespace: social-feed
+spec:
+  selector:
+    app.kubernetes.io/name: kafka
+  ports:
+    - port: 9092
+      targetPort: 9092
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: social-feed
+  labels:
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/part-of: social-feed
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          ports:
+            - containerPort: 5432
+          env:
+            - name: POSTGRES_USER
+              value: "socialfeed"
+            - name: POSTGRES_PASSWORD
+              value: "socialfeed"
+            - name: POSTGRES_DB
+              value: "socialfeed"
+          volumeMounts:
+            - name: pgdata
+              mountPath: /var/lib/postgresql/data
+          resources:
+            requests:
+              memory: 128Mi
+              cpu: 100m
+            limits:
+              memory: 512Mi
+              cpu: 500m
+      volumes:
+        - name: pgdata
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: social-feed
+spec:
+  selector:
+    app.kubernetes.io/name: postgres
+  ports:
+    - port: 5432
+      targetPort: 5432
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+  namespace: social-feed
+  labels:
+    app.kubernetes.io/name: redis
+    app.kubernetes.io/part-of: social-feed
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: redis
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: redis
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          ports:
+            - containerPort: 6379
+          resources:
+            requests:
+              memory: 64Mi
+              cpu: 50m
+            limits:
+              memory: 256Mi
+              cpu: 250m
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  namespace: social-feed
+spec:
+  selector:
+    app.kubernetes.io/name: redis
+  ports:
+    - port: 6379
+      targetPort: 6379
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: comment-service
+  namespace: social-feed
+  labels:
+    app.kubernetes.io/name: comment-service
+    app.kubernetes.io/part-of: social-feed
+    app.kubernetes.io/language: nodejs
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: comment-service
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: comment-service
+        app.kubernetes.io/part-of: social-feed
+        app.kubernetes.io/language: nodejs
+    spec:
+      imagePullSecrets:
+        - name: ghcr-secret
+      containers:
+        - name: comment-service
+          image: ghcr.io/middleware-labs/social-feed-comment-service:latest
+          ports:
+            - containerPort: 8083
+              name: http
+          envFrom:
+            - configMapRef:
+                name: service-config
+          env:
+            - name: COMMENT_SERVICE_PORT
+              value: "8083"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8083
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8083
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          resources:
+            requests:
+              memory: 128Mi
+              cpu: 50m
+            limits:
+              memory: 256Mi
+              cpu: 500m
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: comment-service
+  namespace: social-feed
+  labels:
+    app.kubernetes.io/name: comment-service
+    app.kubernetes.io/part-of: social-feed
+spec:
+  selector:
+    app.kubernetes.io/name: comment-service
+  ports:
+    - port: 8083
+      targetPort: 8083
+      name: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: data-generator
+  namespace: social-feed
+  labels:
+    app.kubernetes.io/name: data-generator
+    app.kubernetes.io/part-of: social-feed
+    app.kubernetes.io/language: python
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: data-generator
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: data-generator
+        app.kubernetes.io/part-of: social-feed
+        app.kubernetes.io/language: python
+    spec:
+      imagePullSecrets:
+        - name: ghcr-secret
+      containers:
+        - name: data-generator
+          image: ghcr.io/middleware-labs/social-feed-data-generator:latest
+          envFrom:
+            - configMapRef:
+                name: service-config
+          env:
+            - name: GENERATOR_INTERVAL_SEC
+              value: "5"
+          resources:
+            requests:
+              memory: 64Mi
+              cpu: 25m
+            limits:
+              memory: 128Mi
+              cpu: 250m
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: feed-service
+  namespace: social-feed
+  labels:
+    app.kubernetes.io/name: feed-service
+    app.kubernetes.io/part-of: social-feed
+    app.kubernetes.io/language: java
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: feed-service
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: feed-service
+        app.kubernetes.io/part-of: social-feed
+        app.kubernetes.io/language: java
+    spec:
+      imagePullSecrets:
+        - name: ghcr-secret
+      containers:
+        - name: feed-service
+          image: ghcr.io/middleware-labs/social-feed-feed-service:latest
+          ports:
+            - containerPort: 8085
+              name: http
+          envFrom:
+            - configMapRef:
+                name: service-config
+          env:
+            - name: FEED_SERVICE_PORT
+              value: "8085"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8085
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8085
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          resources:
+            requests:
+              memory: 256Mi
+              cpu: 100m
+            limits:
+              memory: 512Mi
+              cpu: 1000m
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: feed-service
+  namespace: social-feed
+  labels:
+    app.kubernetes.io/name: feed-service
+    app.kubernetes.io/part-of: social-feed
+spec:
+  selector:
+    app.kubernetes.io/name: feed-service
+  ports:
+    - port: 8085
+      targetPort: 8085
+      name: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: like-service
+  namespace: social-feed
+  labels:
+    app.kubernetes.io/name: like-service
+    app.kubernetes.io/part-of: social-feed
+    app.kubernetes.io/language: rust
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: like-service
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: like-service
+        app.kubernetes.io/part-of: social-feed
+        app.kubernetes.io/language: rust
+    spec:
+      imagePullSecrets:
+        - name: ghcr-secret
+      containers:
+        - name: like-service
+          image: ghcr.io/middleware-labs/social-feed-like-service:latest
+          ports:
+            - containerPort: 8084
+              name: http
+          envFrom:
+            - configMapRef:
+                name: service-config
+          env:
+            - name: LIKE_SERVICE_PORT
+              value: "8084"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8084
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8084
+            initialDelaySeconds: 5
+            periodSeconds: 30
+          resources:
+            requests:
+              memory: 32Mi
+              cpu: 25m
+            limits:
+              memory: 128Mi
+              cpu: 250m
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: like-service
+  namespace: social-feed
+  labels:
+    app.kubernetes.io/name: like-service
+    app.kubernetes.io/part-of: social-feed
+spec:
+  selector:
+    app.kubernetes.io/name: like-service
+  ports:
+    - port: 8084
+      targetPort: 8084
+      name: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notification-service
+  namespace: social-feed
+  labels:
+    app.kubernetes.io/name: notification-service
+    app.kubernetes.io/part-of: social-feed
+    app.kubernetes.io/language: dotnet
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: notification-service
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: notification-service
+        app.kubernetes.io/part-of: social-feed
+        app.kubernetes.io/language: dotnet
+    spec:
+      imagePullSecrets:
+        - name: ghcr-secret
+      containers:
+        - name: notification-service
+          image: ghcr.io/middleware-labs/social-feed-notification-service:latest
+          ports:
+            - containerPort: 8086
+              name: http
+          envFrom:
+            - configMapRef:
+                name: service-config
+          env:
+            - name: NOTIFICATION_SERVICE_PORT
+              value: "8086"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8086
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8086
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          resources:
+            requests:
+              memory: 128Mi
+              cpu: 50m
+            limits:
+              memory: 256Mi
+              cpu: 500m
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: notification-service
+  namespace: social-feed
+  labels:
+    app.kubernetes.io/name: notification-service
+    app.kubernetes.io/part-of: social-feed
+spec:
+  selector:
+    app.kubernetes.io/name: notification-service
+  ports:
+    - port: 8086
+      targetPort: 8086
+      name: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: post-service
+  namespace: social-feed
+  labels:
+    app.kubernetes.io/name: post-service
+    app.kubernetes.io/part-of: social-feed
+    app.kubernetes.io/language: python
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: post-service
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: post-service
+        app.kubernetes.io/part-of: social-feed
+        app.kubernetes.io/language: python
+    spec:
+      imagePullSecrets:
+        - name: ghcr-secret
+      containers:
+        - name: post-service
+          image: ghcr.io/middleware-labs/social-feed-post-service:latest
+          ports:
+            - containerPort: 8082
+              name: http
+          envFrom:
+            - configMapRef:
+                name: service-config
+          env:
+            - name: POST_SERVICE_PORT
+              value: "8082"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8082
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8082
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          resources:
+            requests:
+              memory: 128Mi
+              cpu: 50m
+            limits:
+              memory: 512Mi
+              cpu: 500m
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: post-service
+  namespace: social-feed
+  labels:
+    app.kubernetes.io/name: post-service
+    app.kubernetes.io/part-of: social-feed
+spec:
+  selector:
+    app.kubernetes.io/name: post-service
+  ports:
+    - port: 8082
+      targetPort: 8082
+      name: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: user-service
+  namespace: social-feed
+  labels:
+    app.kubernetes.io/name: user-service
+    app.kubernetes.io/part-of: social-feed
+    app.kubernetes.io/language: go
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: user-service
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: user-service
+        app.kubernetes.io/part-of: social-feed
+        app.kubernetes.io/language: go
+    spec:
+      imagePullSecrets:
+        - name: ghcr-secret
+      containers:
+        - name: user-service
+          image: ghcr.io/middleware-labs/social-feed-user-service:latest
+          ports:
+            - containerPort: 8081
+              name: http
+          envFrom:
+            - configMapRef:
+                name: service-config
+          env:
+            - name: USER_SERVICE_PORT
+              value: "8081"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8081
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8081
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          resources:
+            requests:
+              memory: 64Mi
+              cpu: 50m
+            limits:
+              memory: 256Mi
+              cpu: 500m
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: user-service
+  namespace: social-feed
+  labels:
+    app.kubernetes.io/name: user-service
+    app.kubernetes.io/part-of: social-feed
+spec:
+  selector:
+    app.kubernetes.io/name: user-service
+  ports:
+    - port: 8081
+      targetPort: 8081
+      name: http

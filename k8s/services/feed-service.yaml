@@ -1,0 +1,70 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: feed-service
+  namespace: social-feed
+  labels:
+    app.kubernetes.io/name: feed-service
+    app.kubernetes.io/part-of: social-feed
+    app.kubernetes.io/language: java
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: feed-service
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: feed-service
+        app.kubernetes.io/part-of: social-feed
+        app.kubernetes.io/language: java
+    spec:
+      imagePullSecrets:
+        - name: ghcr-secret
+      containers:
+        - name: feed-service
+          image: ghcr.io/middleware-labs/social-feed-feed-service:latest
+          ports:
+            - containerPort: 8085
+              name: http
+          envFrom:
+            - configMapRef:
+                name: service-config
+          env:
+            - name: FEED_SERVICE_PORT
+              value: "8085"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8085
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8085
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          resources:
+            requests:
+              memory: 256Mi
+              cpu: 100m
+            limits:
+              memory: 512Mi
+              cpu: 1000m
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: feed-service
+  namespace: social-feed
+  labels:
+    app.kubernetes.io/name: feed-service
+    app.kubernetes.io/part-of: social-feed
+spec:
+  selector:
+    app.kubernetes.io/name: feed-service
+  ports:
+    - port: 8085
+      targetPort: 8085
+      name: http
